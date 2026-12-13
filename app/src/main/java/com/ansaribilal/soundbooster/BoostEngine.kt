@@ -1,43 +1,44 @@
 package com.ansaribilal.soundbooster
 
 import android.content.Context
+import android.media.AudioManager
 import android.media.audiofx.AudioEffect
-import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** How the boost is currently being applied, if at all. */
-enum class Route {
-    OFF,
-    OUTPUT_MIX,
-    OUTPUT_MIX_EQUALISER,
-    PLAYER_SESSIONS,
-    REFUSED
-}
+/** What one route reported, in its own words. */
+data class RouteReport(
+    val name: String,
+    val state: String,
+    val detail: String
+)
 
 data class BoostState(
     val enabled: Boolean,
     val gainDb: Int,
     val maxGainDb: Int,
-    val route: Route,
-    val detail: String,
-    val sessionCount: Int
+    val reports: List<RouteReport>,
+    val sessionCount: Int,
+    val loudnessEffectOnRom: Boolean,
+    val tonePlaying: Boolean
 ) {
-    val deviceAccepted: Boolean
-        get() = route == Route.OUTPUT_MIX || route == Route.OUTPUT_MIX_EQUALISER
+    val anyRouteActive: Boolean
+        get() = reports.any { it.state == BoostEngine.ACTIVE }
 }
 
 /**
- * The whole audio side of the app.
+ * Every route that can lift loudness on this phone, each attempted on its own so a refusal on one
+ * does not take the others down with it.
  *
- * Android exposes its loudness effect on the global output mix as audio session 0, which is the
- * route Volume Booster GOODEV uses: no root, no rewriting of other apps' audio, just the
- * platform's own effect. Plenty of phones and ROMs refuse that session, so every attach is
- * attempted in its own try block, the platform's own words are kept for the screen, and the
- * equaliser on the same mix is tried second. Where the mix itself is refused, the service listens
- * for players that announce their audio session and boosts those sessions individually instead.
+ * 1. The global output mix, audio session 0, which is the route GOODEV-class boosters use. On some
+ *    builds the constructor succeeds and the effect is then ignored, so this route is reported as
+ *    attached rather than working until the tone test proves otherwise.
+ * 2. Player sessions. Players announce their session with ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION
+ *    and each announced session gets its own enhancer. This is the route that works where the
+ *    output mix is refused.
+ * 3. This app's own tone, on a session we create, the only route we can hear and prove ourselves.
  */
 object BoostEngine {
 
@@ -45,23 +46,63 @@ object BoostEngine {
         fun onBoostStateChanged()
     }
 
+    const val ACTIVE = "Active"
+    const val ATTACHED = "Attached"
+    const val REFUSED = "Refused"
+    const val WAITING = "Waiting"
+    const val OFF = "Off"
+
     const val MAX_GAIN_DB = 12
-    private const val MAX_SESSION_EFFECTS = 4
+    private const val MAX_SESSION_EFFECTS = 6
+    private const val TONE_TOGGLE_MS = 2500L
 
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val main = Handler(Looper.getMainLooper())
 
+    private var appContext: Context? = null
     private var cachedSettings: Settings? = null
+    private var audioManager: AudioManager? = null
+    private var tonePlayer: TonePlayer? = null
 
     private var outputMix: LoudnessEnhancer? = null
-    private var outputMixEqualiser: Equalizer? = null
-    private val sessionEnhancers = LinkedHashMap<Int, LoudnessEnhancer>()
+    private val sessions = LinkedHashMap<Int, LoudnessEnhancer>()
+    private var toneEnhancer: LoudnessEnhancer? = null
+    private var toneBoostOn = false
 
-    private var route: Route = Route.OFF
-    private var detail: String = "Off"
+    private var mixReport = RouteReport("System output mix", OFF, "Not tried yet.")
+    private var sessionReport =
+        RouteReport("Player sessions", WAITING, "No player has announced an audio session yet.")
+    private var toneReport =
+        RouteReport("Test tone", OFF, "Play the tone to hear the boost on this app's own audio.")
+
+    private val toneToggle = object : Runnable {
+        override fun run() {
+            val enhancer = toneEnhancer ?: return
+            toneBoostOn = !toneBoostOn
+            try {
+                enhancer.enabled = toneBoostOn
+            } catch (t: Throwable) {
+                toneReport = RouteReport("Test tone", REFUSED, "The phone would not switch the effect on: " + describe(t))
+                notifyChanged()
+                return
+            }
+            toneReport = if (toneBoostOn) {
+                RouteReport("Test tone", ACTIVE, "Boost ON now, +" + gain() + " dB")
+            } else {
+                RouteReport("Test tone", WAITING, "Boost OFF now, plain tone")
+            }
+            notifyChanged()
+            main.postDelayed(this, TONE_TOGGLE_MS)
+        }
+    }
 
     fun init(context: Context) {
-        settings(context)
+        val app = context.applicationContext
+        appContext = app
+        settings(app)
+        if (audioManager == null) {
+            audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        }
     }
 
     fun settings(context: Context): Settings {
@@ -80,26 +121,29 @@ object BoostEngine {
         listeners.remove(listener)
     }
 
+    private fun gain(): Int = cachedSettings?.gainDb ?: Settings.DEFAULT_GAIN_DB
+
     fun currentState(): BoostState {
         val current = cachedSettings
-        val enabled = current?.enabled == true
         return BoostState(
-            enabled = enabled,
+            enabled = current?.enabled == true,
             gainDb = current?.gainDb ?: Settings.DEFAULT_GAIN_DB,
             maxGainDb = MAX_GAIN_DB,
-            route = if (enabled) route else Route.OFF,
-            detail = if (enabled) detail else "Off",
-            sessionCount = sessionEnhancers.size
+            reports = listOf(mixReport, sessionReport, toneReport),
+            sessionCount = sessions.size,
+            loudnessEffectOnRom = loudnessEffectAvailable(),
+            tonePlaying = tonePlayer?.isPlaying == true
         )
     }
 
-    /** Turn the boost on: attach to the output mix, or fall back to announced player sessions. */
     fun enable(context: Context) {
+        init(context)
         val current = settings(context)
         current.enabled = true
         current.everStarted = true
         current.save()
-        attachOutputMix(current)
+        attachOutputMix()
+        applyGain()
         notifyChanged()
     }
 
@@ -107,9 +151,12 @@ object BoostEngine {
         val current = settings(context)
         current.enabled = false
         current.save()
-        releaseAll()
-        route = Route.OFF
-        detail = "Off"
+        stopTone()
+        releaseOutputMix()
+        releaseSessions()
+        mixReport = RouteReport("System output mix", OFF, "Boost is off.")
+        sessionReport = RouteReport("Player sessions", OFF, "Boost is off.")
+        toneReport = RouteReport("Test tone", OFF, "Play the tone to hear the boost on this app's own audio.")
         notifyChanged()
     }
 
@@ -121,113 +168,192 @@ object BoostEngine {
         val current = settings(context)
         current.gainDb = gainDb.coerceIn(0, MAX_GAIN_DB)
         current.save()
-        applyGain(current.gainDb)
+        applyGain()
         notifyChanged()
     }
 
     fun stepGain(context: Context, step: Int) {
-        setGain(context, settings(context).gainDb + step)
+        setGain(context, gain() + step)
     }
 
-    /** A player announced its audio session: boost that session when the mix is not available. */
+    /** A player announced its audio session: give that session its own enhancer. */
     fun onSessionOpened(context: Context, sessionId: Int) {
         if (sessionId <= 0) return
-        val current = settings(context)
-        if (!current.enabled) return
-        if (sessionEnhancers.containsKey(sessionId)) return
-        if (outputMix != null || outputMixEqualiser != null) return
+        init(context)
+        if (!settings(context).enabled) return
+        if (sessions.containsKey(sessionId)) return
         try {
             val enhancer = LoudnessEnhancer(sessionId)
-            enhancer.setTargetGain(current.gainDb * 100)
+            enhancer.setTargetGain(gain() * 100)
             enhancer.enabled = true
-            sessionEnhancers[sessionId] = enhancer
-            while (sessionEnhancers.size > MAX_SESSION_EFFECTS) {
-                val oldest = sessionEnhancers.keys.first()
-                val stale = sessionEnhancers.remove(oldest)
+            val applied = enhancer.enabled
+            sessions[sessionId] = enhancer
+            while (sessions.size > MAX_SESSION_EFFECTS) {
+                val oldest = sessions.keys.first()
+                val stale = sessions.remove(oldest)
                 if (stale != null) release(stale)
             }
-            route = Route.PLAYER_SESSIONS
-            detail = "Boosting the players that announce their audio session."
+            sessionReport = if (applied) {
+                RouteReport(
+                    "Player sessions",
+                    ACTIVE,
+                    "Boosting " + sessions.size + " announced session" + (if (sessions.size == 1) "" else "s")
+                )
+            } else {
+                RouteReport(
+                    "Player sessions",
+                    REFUSED,
+                    "The phone opened the effect on session " + sessionId + " but kept it off."
+                )
+            }
         } catch (t: Throwable) {
-            // One player that refuses its session is one player this phone will not let us boost.
+            sessionReport = RouteReport(
+                "Player sessions",
+                REFUSED,
+                "Session " + sessionId + " refused: " + describe(t)
+            )
         }
         notifyChanged()
     }
 
     fun onSessionClosed(sessionId: Int) {
-        val enhancer = sessionEnhancers.remove(sessionId)
+        val enhancer = sessions.remove(sessionId)
         if (enhancer != null) release(enhancer)
-        if (sessionEnhancers.isEmpty() && route == Route.PLAYER_SESSIONS) {
-            route = Route.REFUSED
-            detail = "Waiting for a player to announce its audio session."
+        val context = appContext
+        if (sessions.isEmpty() && context != null && settings(context).enabled) {
+            sessionReport = RouteReport(
+                "Player sessions",
+                WAITING,
+                "Waiting for a player to announce its audio session."
+            )
         }
         notifyChanged()
     }
 
-    private fun attachOutputMix(current: Settings) {
-        if (outputMix != null || outputMixEqualiser != null) {
-            applyGain(current.gainDb)
+    fun startTone(context: Context) {
+        init(context)
+        stopTone()
+        val manager = audioManager ?: return
+        val player = TonePlayer(manager)
+        tonePlayer = player
+        val session = try {
+            player.start()
+        } catch (t: Throwable) {
+            toneReport = RouteReport("Test tone", REFUSED, "This app could not open its own audio track: " + describe(t))
+            tonePlayer = null
+            notifyChanged()
+            return
+        }
+        try {
+            val enhancer = LoudnessEnhancer(session)
+            enhancer.setTargetGain(gain() * 100)
+            enhancer.enabled = false
+            toneEnhancer = enhancer
+            toneReport = RouteReport(
+                "Test tone",
+                WAITING,
+                "Playing. The boost switches on and off every " + (TONE_TOGGLE_MS / 1000) + " seconds."
+            )
+            toneBoostOn = false
+            main.postDelayed(toneToggle, TONE_TOGGLE_MS)
+        } catch (t: Throwable) {
+            toneReport = RouteReport(
+                "Test tone",
+                REFUSED,
+                "The phone refused the effect on this app's own session: " + describe(t)
+            )
+        }
+        notifyChanged()
+    }
+
+    fun stopTone() {
+        main.removeCallbacks(toneToggle)
+        toneEnhancer?.let { release(it) }
+        toneEnhancer = null
+        toneBoostOn = false
+        tonePlayer?.stop()
+        tonePlayer = null
+        if (cachedSettings?.enabled == true) {
+            toneReport = RouteReport("Test tone", OFF, "Tone stopped. Start it again to compare.")
+        }
+    }
+
+    private fun attachOutputMix() {
+        if (outputMix != null) {
+            mixReport = RouteReport("System output mix", ATTACHED, "Effect already attached at +" + gain() + " dB.")
+            return
+        }
+        if (!loudnessEffectAvailable()) {
+            mixReport = RouteReport(
+                "System output mix",
+                REFUSED,
+                "This ROM does not list a Loudness Enhancer effect at all."
+            )
             return
         }
         try {
             val enhancer = LoudnessEnhancer(0)
-            enhancer.setTargetGain(current.gainDb * 100)
+            enhancer.setTargetGain(gain() * 100)
             enhancer.enabled = true
+            val applied = enhancer.enabled
+            enhancer.setControlStatusListener(object : AudioEffect.OnControlStatusChangeListener {
+                override fun onControlStatusChange(effect: AudioEffect?, controlGranted: Boolean) {
+                    if (!controlGranted) {
+                        mixReport = RouteReport(
+                            "System output mix",
+                            REFUSED,
+                            "Another app took control of the effect away from us."
+                        )
+                        notifyChanged()
+                    }
+                }
+            })
             outputMix = enhancer
-            route = Route.OUTPUT_MIX
-            detail = "This phone accepted the boost on its output mix."
-            return
+            mixReport = if (applied) {
+                RouteReport(
+                    "System output mix",
+                    ATTACHED,
+                    "Android accepted it at +" + gain() + " dB. Accepted is not the same as audible, so check with the test tone."
+                )
+            } else {
+                RouteReport(
+                    "System output mix",
+                    REFUSED,
+                    "Android opened the effect on the output mix but reports it disabled."
+                )
+            }
         } catch (t: Throwable) {
-            detail = "The loudness effect was refused: " + describe(t)
+            mixReport = RouteReport("System output mix", REFUSED, "Session 0 refused: " + describe(t))
         }
+    }
 
+    private fun applyGain() {
+        val millibels = gain() * 100
+        outputMix?.let { setGainQuietly(it, millibels) }
+        for (enhancer in sessions.values) {
+            setGainQuietly(enhancer, millibels)
+        }
+        toneEnhancer?.let { setGainQuietly(it, millibels) }
+    }
+
+    private fun setGainQuietly(effect: LoudnessEnhancer, millibels: Int) {
         try {
-            val equaliser = Equalizer(0, 0)
-            val range = equaliser.bandLevelRange
-            val top = range[1]
-            for (band in 0 until equaliser.numberOfBands) {
-                equaliser.setBandLevel(band.toShort(), top)
-            }
-            equaliser.enabled = true
-            outputMixEqualiser = equaliser
-            route = Route.OUTPUT_MIX_EQUALISER
-            detail = "The loudness effect was refused, so every equaliser band is lifted instead."
-            return
+            effect.setTargetGain(millibels)
         } catch (t: Throwable) {
-            detail = detail + ". The equaliser was refused too: " + describe(t)
-        }
-
-        route = Route.REFUSED
-        detail = detail + ". Listening for players that announce their audio session instead."
-    }
-
-    private fun applyGain(gainDb: Int) {
-        val millibels = gainDb * 100
-        outputMix?.let { enhancer ->
-            try {
-                enhancer.setTargetGain(millibels)
-            } catch (t: Throwable) {
-                // Keep it attached; a gain change that fails leaves the previous gain in place.
-            }
-        }
-        for (enhancer in sessionEnhancers.values) {
-            try {
-                enhancer.setTargetGain(millibels)
-            } catch (t: Throwable) {
-                // As above.
-            }
+            // A gain change that fails leaves the previous gain in place.
         }
     }
 
-    private fun releaseAll() {
+    private fun releaseOutputMix() {
         outputMix?.let { release(it) }
         outputMix = null
-        outputMixEqualiser?.let { release(it) }
-        outputMixEqualiser = null
-        for (enhancer in sessionEnhancers.values) {
+    }
+
+    private fun releaseSessions() {
+        for (enhancer in sessions.values) {
             release(enhancer)
         }
-        sessionEnhancers.clear()
+        sessions.clear()
     }
 
     private fun release(effect: AudioEffect) {
@@ -243,15 +369,25 @@ object BoostEngine {
         }
     }
 
+    /** Does this ROM list a Loudness Enhancer effect at all? */
+    private fun loudnessEffectAvailable(): Boolean {
+        return try {
+            val effects = AudioEffect.queryEffects()
+            effects.any { it.type == AudioEffect.EFFECT_TYPE_LOUDNESS_ENHANCER.toString() }
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     private fun describe(t: Throwable): String {
         val message = t.message ?: ""
         return when {
-            message.contains("Error: -3") -> "the phone has no usable effect engine for it"
-            message.contains("Effect library not loaded", true) -> "this phone has no loudness effect"
-            message.contains("Cannot initialize", true) -> "the phone would not open it on the output mix"
+            message.contains("Error: -3") -> "the phone has no usable effect engine for it (Error: -3)"
+            message.contains("Effect library not loaded", true) -> "this phone has no loudness effect library"
+            message.contains("Cannot initialize", true) -> "the phone would not open it on that session"
             message.contains("no control", true) -> "another app is holding the effect"
             message.isEmpty() -> t.javaClass.simpleName
-            else -> message.take(120)
+            else -> message.take(140)
         }
     }
 

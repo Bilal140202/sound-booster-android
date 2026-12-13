@@ -143,13 +143,13 @@ class BoostService : Service(), BoostEngine.Listener {
         val quieter = serviceIntent(4, ACTION_QUIETER)
 
         val title = if (state.enabled) "Boost +" + state.gainDb + " dB" else "Boost off"
+        val live = state.reports.filter {
+            it.state == BoostEngine.ACTIVE || it.state == BoostEngine.ATTACHED
+        }
         val text = when {
             !state.enabled -> "Tap the switch to boost"
-            state.route == Route.OUTPUT_MIX -> "Applied to everything the phone plays"
-            state.route == Route.OUTPUT_MIX_EQUALISER -> "Applied through the equaliser"
-            state.route == Route.PLAYER_SESSIONS -> "Applied to " + state.sessionCount + " player session"
-            state.route == Route.REFUSED -> "This phone refused the effect"
-            else -> "Starting"
+            live.isNotEmpty() -> live.joinToString(" + ") { it.name }
+            else -> "No route is working. Open the app to see why"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

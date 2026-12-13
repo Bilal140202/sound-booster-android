@@ -23,13 +23,16 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
     private lateinit var audioManager: AudioManager
     private lateinit var gauge: BoostGauge
     private lateinit var powerSwitch: MaterialSwitch
+    private lateinit var toneSwitch: MaterialSwitch
     private lateinit var gainSlider: Slider
     private lateinit var gainLabel: TextView
     private lateinit var statusTitle: TextView
-    private lateinit var statusDetail: TextView
+    private lateinit var capability: TextView
+    private lateinit var mixRow: TextView
+    private lateinit var sessionRow: TextView
+    private lateinit var toneRow: TextView
     private lateinit var volumeLabel: TextView
     private lateinit var batteryButton: MaterialButton
-    private lateinit var footnote: TextView
 
     private var updating = false
 
@@ -42,13 +45,16 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
 
         gauge = findViewById(R.id.gauge)
         powerSwitch = findViewById(R.id.powerSwitch)
+        toneSwitch = findViewById(R.id.toneSwitch)
         gainSlider = findViewById(R.id.gainSlider)
         gainLabel = findViewById(R.id.gainLabel)
         statusTitle = findViewById(R.id.statusTitle)
-        statusDetail = findViewById(R.id.statusDetail)
+        capability = findViewById(R.id.capability)
+        mixRow = findViewById(R.id.mixRow)
+        sessionRow = findViewById(R.id.sessionRow)
+        toneRow = findViewById(R.id.toneRow)
         volumeLabel = findViewById(R.id.volumeLabel)
         batteryButton = findViewById(R.id.batteryButton)
-        footnote = findViewById(R.id.footnote)
 
         powerSwitch.setOnCheckedChangeListener { _, checked ->
             if (updating) return@setOnCheckedChangeListener
@@ -59,6 +65,12 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
                 BoostEngine.disable(this)
                 BoostService.stop(this)
             }
+            refresh()
+        }
+
+        toneSwitch.setOnCheckedChangeListener { _, checked ->
+            if (updating) return@setOnCheckedChangeListener
+            if (checked) BoostEngine.startTone(this) else BoostEngine.stopTone()
             refresh()
         }
 
@@ -97,32 +109,35 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
 
         updating = true
         powerSwitch.isChecked = state.enabled
+        toneSwitch.isChecked = state.tonePlaying
         updating = false
 
         gainSlider.value = state.gainDb.toFloat().coerceIn(gainSlider.valueFrom, gainSlider.valueTo)
         gauge.setGain(state.gainDb, state.maxGainDb, state.enabled)
         gainLabel.text = "+" + state.gainDb + " dB"
 
-        statusTitle.text = when (state.route) {
-            Route.OFF -> "Boost is off"
-            Route.OUTPUT_MIX -> "Boosting the whole phone"
-            Route.OUTPUT_MIX_EQUALISER -> "Boosting through the equaliser"
-            Route.PLAYER_SESSIONS -> "Boosting player sessions"
-            Route.REFUSED -> "This phone refused the boost"
+        statusTitle.text = when {
+            !state.enabled -> "Boost is off"
+            state.anyRouteActive -> "The boost is working"
+            else -> "No route has confirmed the effect"
         }
 
-        val session = if (state.sessionCount > 0) " " + state.sessionCount + " player session boosted." else ""
-        statusDetail.text = if (state.enabled) state.detail + session else "Turn the boost on to raise the output."
+        capability.text = if (state.loudnessEffectOnRom) {
+            "This ROM lists a Loudness Enhancer effect."
+        } else {
+            "This ROM does not list a Loudness Enhancer effect at all."
+        }
+
+        mixRow.text = describeRoute(state.reports[0])
+        sessionRow.text = describeRoute(state.reports[1])
+        toneRow.text = describeRoute(state.reports[2])
 
         refreshVolume()
-
         batteryButton.visibility = if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
+    }
 
-        footnote.text = if (state.enabled && state.deviceAccepted) {
-            "Play something, then switch the boost off and on again to hear the difference. Above +8 dB a small speaker may distort; drop it back if it does."
-        } else {
-            "Android applies the boost through its own loudness effect on the output mix, with no root and no internet permission. Some phones and ROMs refuse that effect, and this screen always says which answer yours gave."
-        }
+    private fun describeRoute(report: RouteReport): String {
+        return report.name + ": " + report.state + "\n" + report.detail
     }
 
     private fun changeVolume(delta: Int) {

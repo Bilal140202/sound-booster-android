@@ -22,6 +22,20 @@ Volume Booster GOODEV uses: no root, and no rewriting of another app's audio.
 - It does not promise a number of decibels. `LoudnessEnhancer` is a target gain with compression,
   so how much louder it sounds depends on the phone, the output route and the source material.
 
+## Routes, and how to tell which one worked
+
+1. **System output mix** (audio session 0). Android accepts the effect here on many phones and
+   silently ignores it on others, so the app reports this route as *attached*, not *working*.
+2. **Player sessions.** Players announce their session with
+   `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION`; every announced session gets its own enhancer. This is
+   the route that works where the output mix is refused.
+3. **Test tone.** A tone played through this app's own `AudioTrack` with the enhancer on its
+   session, switching the boost on and off every 2.5 seconds. This is the only route that proves the
+   effect is audible on the phone in front of you.
+
+The status card shows all three with the platform's own words, including the exact refusal
+(`Cannot initialize effect engine ... Error: -3`) when a route is denied.
+
 ## When a phone refuses
 
 `LoudnessEnhancer(0)` is deprecated in Android and some phones and ROMs refuse it with
