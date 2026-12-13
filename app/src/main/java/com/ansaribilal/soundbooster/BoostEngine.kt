@@ -31,6 +31,10 @@ data class BoostState(
 ) {
     val anyRouteActive: Boolean
         get() = reports.any { it.state == BoostEngine.ACTIVE }
+
+    /** True when a stage took the effect and we hold it, even if nothing has proven it by ear yet. */
+    val anyRouteAttached: Boolean
+        get() = reports.any { it.state == BoostEngine.ATTACHED }
 }
 
 /**

@@ -124,6 +124,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         statusTitle.text = when {
             !state.enabled -> "Boost is off"
             state.anyRouteActive -> "The boost is working"
+            state.anyRouteAttached -> "Attached, not yet heard"
             else -> "No route has confirmed the effect"
         }
 
