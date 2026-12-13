@@ -52,9 +52,9 @@ object BoostEngine {
     const val WAITING = "Waiting"
     const val OFF = "Off"
 
-    const val MAX_GAIN_DB = 12
+    const val MAX_GAIN_DB = 30
     private const val MAX_SESSION_EFFECTS = 6
-    private const val TONE_TOGGLE_MS = 2500L
+    private const val TONE_TOGGLE_MS = 3000L
 
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val main = Handler(Looper.getMainLooper())

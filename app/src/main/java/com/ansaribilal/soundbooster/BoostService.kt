@@ -105,9 +105,11 @@ class BoostService : Service(), BoostEngine.Listener {
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(CHANNEL_ID, "Boost", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "Boost", NotificationManager.IMPORTANCE_DEFAULT)
             channel.description = "Shows the boost level and its controls"
             channel.setShowBadge(false)
+            channel.enableVibration(false)
+            channel.setSound(null, null)
             manager.createNotificationChannel(channel)
         }
     }
@@ -142,7 +144,11 @@ class BoostService : Service(), BoostEngine.Listener {
         val louder = serviceIntent(3, ACTION_LOUDER)
         val quieter = serviceIntent(4, ACTION_QUIETER)
 
-        val title = if (state.enabled) "Boost +" + state.gainDb + " dB" else "Boost off"
+        val title = if (state.enabled) {
+            "Boost +" + state.gainDb + " of " + state.maxGainDb + " dB"
+        } else {
+            "Boost off"
+        }
         val live = state.reports.filter {
             it.state == BoostEngine.ACTIVE || it.state == BoostEngine.ATTACHED
         }
@@ -163,6 +169,8 @@ class BoostService : Service(), BoostEngine.Listener {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(true)
+            .setProgress(state.maxGainDb, state.gainDb.coerceIn(0, state.maxGainDb), false)
             .addAction(R.drawable.ic_power, if (state.enabled) "Off" else "On", toggle)
             .addAction(R.drawable.ic_remove, "Quieter", quieter)
             .addAction(R.drawable.ic_add, "Louder", louder)
@@ -178,7 +186,7 @@ class BoostService : Service(), BoostEngine.Listener {
     }
 
     companion object {
-        private const val CHANNEL_ID = "volume_booster"
+        private const val CHANNEL_ID = "volume_booster_v2"
         private const val NOTIFICATION_ID = 41
 
         const val ACTION_TOGGLE = "com.ansaribilal.soundbooster.TOGGLE"

@@ -32,6 +32,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
     private lateinit var sessionRow: TextView
     private lateinit var toneRow: TextView
     private lateinit var volumeLabel: TextView
+    private lateinit var footnote: TextView
     private lateinit var batteryButton: MaterialButton
 
     private var updating = false
@@ -54,6 +55,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         sessionRow = findViewById(R.id.sessionRow)
         toneRow = findViewById(R.id.toneRow)
         volumeLabel = findViewById(R.id.volumeLabel)
+        footnote = findViewById(R.id.footnote)
         batteryButton = findViewById(R.id.batteryButton)
 
         powerSwitch.setOnCheckedChangeListener { _, checked ->
@@ -131,6 +133,12 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         mixRow.text = describeRoute(state.reports[0])
         sessionRow.text = describeRoute(state.reports[1])
         toneRow.text = describeRoute(state.reports[2])
+
+        footnote.text = if (state.gainDb >= 8) {
+            "Above +8 dB a phone speaker can distort or the effect can clip. That is your call; drop it back if it does."
+        } else {
+            "No root, no internet permission, no ads, no analytics."
+        }
 
         refreshVolume()
         batteryButton.visibility = if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
