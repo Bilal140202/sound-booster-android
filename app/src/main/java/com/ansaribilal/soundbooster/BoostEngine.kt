@@ -373,7 +373,7 @@ object BoostEngine {
     private fun loudnessEffectAvailable(): Boolean {
         return try {
             val effects = AudioEffect.queryEffects()
-            effects.any { it.type == AudioEffect.EFFECT_TYPE_LOUDNESS_ENHANCER.toString() }
+            effects.any { it.type == AudioEffect.EFFECT_TYPE_LOUDNESS_ENHANCER }
         } catch (t: Throwable) {
             false
         }
