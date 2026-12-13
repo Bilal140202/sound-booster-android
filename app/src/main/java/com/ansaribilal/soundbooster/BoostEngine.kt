@@ -87,7 +87,7 @@ object BoostEngine {
                 return
             }
             toneReport = if (toneBoostOn) {
-                RouteReport("Test tone", ACTIVE, "Boost ON now, +" + gain() + " dB")
+                RouteReport("Test tone", ACTIVE, "Boost ON now: asked for +" + gain() + " dB, effect reports " + reportedGain(enhancer))
             } else {
                 RouteReport("Test tone", WAITING, "Boost OFF now, plain tone")
             }
@@ -313,7 +313,7 @@ object BoostEngine {
                 RouteReport(
                     "System output mix",
                     ATTACHED,
-                    "Android accepted it at +" + gain() + " dB. Accepted is not the same as audible, so check with the test tone."
+                    "Accepted at +" + gain() + " dB, effect reports " + reportedGain(enhancer) + ". Accepted is not the same as audible, so check with the test tone."
                 )
             } else {
                 RouteReport(
@@ -334,6 +334,16 @@ object BoostEngine {
             setGainQuietly(enhancer, millibels)
         }
         toneEnhancer?.let { setGainQuietly(it, millibels) }
+    }
+
+
+    /** What the effect itself says its target gain is, in dB, so the card can show a real number. */
+    private fun reportedGain(effect: LoudnessEnhancer): String {
+        return try {
+            String.format(java.util.Locale.US, "%.2f dB", effect.targetGain / 100.0)
+        } catch (t: Throwable) {
+            "unreadable"
+        }
     }
 
     private fun setGainQuietly(effect: LoudnessEnhancer, millibels: Int) {
