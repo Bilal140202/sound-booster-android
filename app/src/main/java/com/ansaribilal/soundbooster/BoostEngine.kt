@@ -278,6 +278,15 @@ object BoostEngine {
         }
     }
 
+    /** Release whatever we hold and try the output mix again, for when another app was holding it. */
+    fun retry(context: Context) {
+        init(context)
+        releaseOutputMix()
+        attachOutputMix()
+        applyGain()
+        notifyChanged()
+    }
+
     private fun attachOutputMix() {
         if (outputMix != null) {
             mixReport = RouteReport("System output mix", ATTACHED, "Effect already attached at +" + gain() + " dB.")
@@ -296,6 +305,11 @@ object BoostEngine {
             enhancer.setTargetGain(gain() * 100)
             enhancer.enabled = true
             val applied = enhancer.enabled
+            val owned = try {
+                enhancer.hasControl()
+            } catch (t: Throwable) {
+                true
+            }
             enhancer.setControlStatusListener(object : AudioEffect.OnControlStatusChangeListener {
                 override fun onControlStatusChange(effect: AudioEffect?, controlGranted: Boolean) {
                     if (!controlGranted) {
@@ -309,14 +323,18 @@ object BoostEngine {
                 }
             })
             outputMix = enhancer
-            mixReport = if (applied) {
-                RouteReport(
+            mixReport = when {
+                !owned -> RouteReport(
+                    "System output mix",
+                    REFUSED,
+                    "Another app already controls the boost on the output mix, so our gain is ignored. Turn that app off (force stop it) and press Retry."
+                )
+                applied -> RouteReport(
                     "System output mix",
                     ATTACHED,
-                    "Accepted at +" + gain() + " dB, effect reports " + reportedGain(enhancer) + ". Accepted is not the same as audible, so check with the test tone."
+                    "We hold the effect at +" + gain() + " dB, and it reports " + reportedGain(enhancer) + ". Accepted is not the same as audible, so check with the test tone."
                 )
-            } else {
-                RouteReport(
+                else -> RouteReport(
                     "System output mix",
                     REFUSED,
                     "Android opened the effect on the output mix but reports it disabled."

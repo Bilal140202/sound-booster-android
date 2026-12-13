@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
     private lateinit var toneRow: TextView
     private lateinit var volumeLabel: TextView
     private lateinit var footnote: TextView
+    private lateinit var retryButton: MaterialButton
     private lateinit var batteryButton: MaterialButton
 
     private var updating = false
@@ -56,6 +57,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         toneRow = findViewById(R.id.toneRow)
         volumeLabel = findViewById(R.id.volumeLabel)
         footnote = findViewById(R.id.footnote)
+        retryButton = findViewById(R.id.retryButton)
         batteryButton = findViewById(R.id.batteryButton)
 
         powerSwitch.setOnCheckedChangeListener { _, checked ->
@@ -85,6 +87,11 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         findViewById<MaterialButton>(R.id.volDown).setOnClickListener { changeVolume(-1) }
         findViewById<MaterialButton>(R.id.volUp).setOnClickListener { changeVolume(1) }
         findViewById<MaterialButton>(R.id.volMax).setOnClickListener { setVolumeMax() }
+
+        retryButton.setOnClickListener {
+            BoostEngine.retry(this)
+            refresh()
+        }
 
         batteryButton.setOnClickListener { openBatterySettings() }
 
