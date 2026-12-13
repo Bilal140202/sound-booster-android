@@ -101,7 +101,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
 
         gainSlider.value = state.gainDb.toFloat().coerceIn(gainSlider.valueFrom, gainSlider.valueTo)
         gauge.setGain(state.gainDb, state.maxGainDb, state.enabled)
-        gainLabel.text = if (state.enabled) "+" + state.gainDb + " dB" else "Off"
+        gainLabel.text = "+" + state.gainDb + " dB"
 
         statusTitle.text = when (state.route) {
             Route.OFF -> "Boost is off"
@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         }
 
         val session = if (state.sessionCount > 0) " " + state.sessionCount + " player session boosted." else ""
-        statusDetail.text = state.detail + session
+        statusDetail.text = if (state.enabled) state.detail + session else "Turn the boost on to raise the output."
 
         refreshVolume()
 
