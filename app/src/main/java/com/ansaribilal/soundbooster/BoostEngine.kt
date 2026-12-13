@@ -1,6 +1,8 @@
 package com.ansaribilal.soundbooster
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.LoudnessEnhancer
@@ -142,9 +144,68 @@ object BoostEngine {
         current.enabled = true
         current.everStarted = true
         current.save()
+        // Never reuse an instance: an effect left behind by an earlier service run can hold the
+        // engine and ignore every parameter, so every enable starts from a released state.
+        releaseOutputMix()
         attachOutputMix()
         applyGain()
         notifyChanged()
+    }
+
+    /** For a service restart: keep an instance only if we still control it, otherwise make a new one. */
+    fun ensureAttached(context: Context) {
+        init(context)
+        val existing = outputMix
+        val holds = existing != null && try {
+            existing.hasControl()
+        } catch (t: Throwable) {
+            false
+        }
+        if (!holds) {
+            releaseOutputMix()
+            attachOutputMix()
+        }
+        applyGain()
+        notifyChanged()
+    }
+
+    /** Called when the task is swiped away, so no orphaned effect is left owning the engine. */
+    fun onTaskRemoved(context: Context) {
+        stopTone()
+        releaseOutputMix()
+        releaseSessions()
+    }
+
+    /**
+     * Which installed apps could be holding the output-mix effect.
+     *
+     * Android does not tell us who owns an effect; the control callback only says whether we have
+     * it. What the package manager can answer is which apps register for the effect-control
+     * session broadcast, which is the set of apps on this phone that apply effects to other apps'
+     * audio. If the list comes back empty, the phone will not say.
+     */
+    fun candidateHolders(context: Context): List<String> {
+        val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
+        val found = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.queryBroadcastReceivers(intent, 0)
+        } catch (t: Throwable) {
+            return emptyList()
+        }
+        val names = ArrayList<String>()
+        for (info in found) {
+            val activityInfo = info.activityInfo ?: continue
+            val packageName = activityInfo.packageName ?: continue
+            if (packageName == context.packageName) continue
+            val label = try {
+                val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
+                context.packageManager.getApplicationLabel(appInfo).toString()
+            } catch (t: Throwable) {
+                packageName
+            }
+            if (!names.contains(label)) names.add(label)
+        }
+        return names
     }
 
     fun disable(context: Context) {

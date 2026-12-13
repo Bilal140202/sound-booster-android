@@ -137,7 +137,18 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
             "This ROM does not list a Loudness Enhancer effect at all."
         }
 
-        mixRow.text = describeRoute(state.reports[0])
+        val mix = state.reports[0]
+        mixRow.text = if (mix.state == BoostEngine.REFUSED && mix.detail.contains("Another app")) {
+            val candidates = BoostEngine.candidateHolders(this)
+            if (candidates.isEmpty()) {
+                describeRoute(mix) + "\nThis phone will not say which app it is."
+            } else {
+                describeRoute(mix) + "\nApps on this phone that take effects from other apps: " +
+                    candidates.joinToString(", ") + "."
+            }
+        } else {
+            describeRoute(mix)
+        }
         sessionRow.text = describeRoute(state.reports[1])
         toneRow.text = describeRoute(state.reports[2])
 

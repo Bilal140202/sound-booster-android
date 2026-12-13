@@ -46,10 +46,16 @@ class BoostService : Service(), BoostEngine.Listener {
             ACTION_LOUDER -> BoostEngine.stepGain(this, 1)
             ACTION_QUIETER -> BoostEngine.stepGain(this, -1)
             ACTION_TOGGLE -> BoostEngine.toggle(this)
-            else -> BoostEngine.enable(this)
+            else -> BoostEngine.ensureAttached(this)
         }
         updateNotification()
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiped away: release the engine rather than leave an orphan holding it.
+        BoostEngine.onTaskRemoved(this)
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
