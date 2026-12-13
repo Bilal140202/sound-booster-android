@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.os.Build
 import android.media.audiofx.AudioEffect
+import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
@@ -64,7 +67,9 @@ object BoostEngine {
     private var appContext: Context? = null
     private var cachedSettings: Settings? = null
     private var audioManager: AudioManager? = null
-    private var tonePlayer: TonePlayer? = null
+    private var clipPlayer: ClipPlayer? = null
+    private var equalizer: Equalizer? = null
+    private var dynamics: DynamicsProcessing? = null
 
     private var outputMix: LoudnessEnhancer? = null
     private val sessions = LinkedHashMap<Int, LoudnessEnhancer>()
@@ -75,7 +80,9 @@ object BoostEngine {
     private var sessionReport =
         RouteReport("Player sessions", WAITING, "No player has announced an audio session yet.")
     private var toneReport =
-        RouteReport("Test tone", OFF, "Play the tone to hear the boost on this app's own audio.")
+        RouteReport("Loud clip test", OFF, "Play the clip to hear the boost on loud material.")
+    private var eqReport = RouteReport("Equaliser lift", OFF, "Not tried yet.")
+    private var dynamicsReport = RouteReport("Dynamics stage", OFF, "Not tried yet.")
 
     private val toneToggle = object : Runnable {
         override fun run() {
@@ -84,14 +91,14 @@ object BoostEngine {
             try {
                 enhancer.enabled = toneBoostOn
             } catch (t: Throwable) {
-                toneReport = RouteReport("Test tone", REFUSED, "The phone would not switch the effect on: " + describe(t))
+                toneReport = RouteReport("Loud clip test", REFUSED, "The phone would not switch the effect on: " + describe(t))
                 notifyChanged()
                 return
             }
             toneReport = if (toneBoostOn) {
-                RouteReport("Test tone", ACTIVE, "Boost ON now: asked for +" + gain() + " dB, effect reports " + reportedGain(enhancer))
+                RouteReport("Loud clip test", ACTIVE, "Boost ON now: asked for +" + gain() + " dB, effect reports " + reportedGain(enhancer))
             } else {
-                RouteReport("Test tone", WAITING, "Boost OFF now, plain tone")
+                RouteReport("Loud clip test", WAITING, "Boost OFF now, plain tone")
             }
             notifyChanged()
             main.postDelayed(this, TONE_TOGGLE_MS)
@@ -131,10 +138,10 @@ object BoostEngine {
             enabled = current?.enabled == true,
             gainDb = current?.gainDb ?: Settings.DEFAULT_GAIN_DB,
             maxGainDb = MAX_GAIN_DB,
-            reports = listOf(mixReport, sessionReport, toneReport),
+            reports = listOf(mixReport, eqReport, dynamicsReport, toneReport),
             sessionCount = sessions.size,
             loudnessEffectOnRom = loudnessEffectAvailable(),
-            tonePlaying = tonePlayer?.isPlaying == true
+            tonePlaying = clipPlayer?.isPlaying == true
         )
     }
 
@@ -148,6 +155,8 @@ object BoostEngine {
         // engine and ignore every parameter, so every enable starts from a released state.
         releaseOutputMix()
         attachOutputMix()
+        attachEqualizer()
+        attachDynamics()
         applyGain()
         notifyChanged()
     }
@@ -164,6 +173,8 @@ object BoostEngine {
         if (!holds) {
             releaseOutputMix()
             attachOutputMix()
+            attachEqualizer()
+            attachDynamics()
         }
         applyGain()
         notifyChanged()
@@ -217,7 +228,7 @@ object BoostEngine {
         releaseSessions()
         mixReport = RouteReport("System output mix", OFF, "Boost is off.")
         sessionReport = RouteReport("Player sessions", OFF, "Boost is off.")
-        toneReport = RouteReport("Test tone", OFF, "Play the tone to hear the boost on this app's own audio.")
+        toneReport = RouteReport("Loud clip test", OFF, "Play the clip to hear the boost on loud material.")
         notifyChanged()
     }
 
@@ -295,13 +306,13 @@ object BoostEngine {
         init(context)
         stopTone()
         val manager = audioManager ?: return
-        val player = TonePlayer(manager)
-        tonePlayer = player
+        val player = ClipPlayer(context.applicationContext)
+        clipPlayer = player
         val session = try {
             player.start()
         } catch (t: Throwable) {
-            toneReport = RouteReport("Test tone", REFUSED, "This app could not open its own audio track: " + describe(t))
-            tonePlayer = null
+            toneReport = RouteReport("Loud clip test", REFUSED, "This app could not open its own audio track: " + describe(t))
+            clipPlayer = null
             notifyChanged()
             return
         }
@@ -311,15 +322,15 @@ object BoostEngine {
             enhancer.enabled = false
             toneEnhancer = enhancer
             toneReport = RouteReport(
-                "Test tone",
+                "Loud clip test",
                 WAITING,
-                "Playing. The boost switches on and off every " + (TONE_TOGGLE_MS / 1000) + " seconds."
+                "Playing a loud compressed clip. The boost switches on and off every " + (TONE_TOGGLE_MS / 1000) + " seconds."
             )
             toneBoostOn = false
             main.postDelayed(toneToggle, TONE_TOGGLE_MS)
         } catch (t: Throwable) {
             toneReport = RouteReport(
-                "Test tone",
+                "Loud clip test",
                 REFUSED,
                 "The phone refused the effect on this app's own session: " + describe(t)
             )
@@ -332,10 +343,10 @@ object BoostEngine {
         toneEnhancer?.let { release(it) }
         toneEnhancer = null
         toneBoostOn = false
-        tonePlayer?.stop()
-        tonePlayer = null
+        clipPlayer?.stop()
+        clipPlayer = null
         if (cachedSettings?.enabled == true) {
-            toneReport = RouteReport("Test tone", OFF, "Tone stopped. Start it again to compare.")
+            toneReport = RouteReport("Loud clip test", OFF, "Clip stopped. Start it again to compare.")
         }
     }
 
@@ -344,6 +355,8 @@ object BoostEngine {
         init(context)
         releaseOutputMix()
         attachOutputMix()
+        attachEqualizer()
+        attachDynamics()
         applyGain()
         notifyChanged()
     }
@@ -429,6 +442,37 @@ object BoostEngine {
     private fun applyGain() {
         val millibels = gain() * 100
         outputMix?.let { setGainQuietly(it, millibels) }
+        equalizer?.let { eq ->
+            try {
+                val range = eq.bandLevelRange
+                val want = millibels.coerceIn(range[0].toInt(), range[1].toInt())
+                for (band in 0 until eq.numberOfBands) {
+                    eq.setBandLevel(band.toShort(), want.toShort())
+                }
+                eqReport = RouteReport(
+                    "Equaliser lift",
+                    if (eq.enabled) ATTACHED else REFUSED,
+                    eq.numberOfBands.toString() + " bands at " + (want / 100.0) + " dB, band 1 reports " +
+                        (eq.getBandLevel(0).toInt() / 100.0) + " dB"
+                )
+            } catch (t: Throwable) {
+                eqReport = RouteReport("Equaliser lift", REFUSED, describe(t))
+            }
+        }
+        dynamics?.let { dp ->
+            try {
+                dp.setLimiterAllChannelsTo(
+                    DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 1f, 0f, gain().toFloat())
+                )
+                dynamicsReport = RouteReport(
+                    "Dynamics stage",
+                    if (dp.enabled) ATTACHED else REFUSED,
+                    "Limiter post gain " + gain() + " dB, enabled=" + dp.enabled
+                )
+            } catch (t: Throwable) {
+                dynamicsReport = RouteReport("Dynamics stage", REFUSED, describe(t))
+            }
+        }
         for (enhancer in sessions.values) {
             setGainQuietly(enhancer, millibels)
         }
@@ -456,6 +500,65 @@ object BoostEngine {
     private fun releaseOutputMix() {
         outputMix?.let { release(it) }
         outputMix = null
+        equalizer?.let { release(it) }
+        equalizer = null
+        dynamics?.let { release(it) }
+        dynamics = null
+    }
+
+    /** A second stage on the same mix: a plain equaliser lift, which has no compressor to eat it. */
+    private fun attachEqualizer() {
+        try {
+            val eq = Equalizer(0, 0)
+            val range = eq.bandLevelRange
+            val want = (gain() * 100).coerceIn(range[0].toInt(), range[1].toInt())
+            for (band in 0 until eq.numberOfBands) {
+                eq.setBandLevel(band.toShort(), want.toShort())
+            }
+            eq.enabled = true
+            equalizer = eq
+            eqReport = RouteReport(
+                "Equaliser lift",
+                if (eq.enabled) ATTACHED else REFUSED,
+                eq.numberOfBands.toString() + " bands at " + (want / 100.0) + " dB, band 1 reports " +
+                    (eq.getBandLevel(0).toInt() / 100.0) + " dB"
+            )
+        } catch (t: Throwable) {
+            equalizer = null
+            eqReport = RouteReport("Equaliser lift", REFUSED, describe(t))
+        }
+    }
+
+    /** A third stage: a limiter with post gain, which adds level without an adaptive compressor. */
+    private fun attachDynamics() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            dynamicsReport = RouteReport("Dynamics stage", REFUSED, "Needs Android 9 or newer.")
+            return
+        }
+        try {
+            val config = DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                2,
+                false, 0,
+                false, 0,
+                false, 0,
+                true
+            ).build()
+            val dp = DynamicsProcessing(0, 0, config)
+            dp.setLimiterAllChannelsTo(
+                DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 1f, 0f, gain().toFloat())
+            )
+            dp.enabled = true
+            dynamics = dp
+            dynamicsReport = RouteReport(
+                "Dynamics stage",
+                if (dp.enabled) ATTACHED else REFUSED,
+                "Limiter post gain " + gain() + " dB, enabled=" + dp.enabled
+            )
+        } catch (t: Throwable) {
+            dynamics = null
+            dynamicsReport = RouteReport("Dynamics stage", REFUSED, describe(t))
+        }
     }
 
     private fun releaseSessions() {

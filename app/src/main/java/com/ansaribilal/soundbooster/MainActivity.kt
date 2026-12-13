@@ -28,9 +28,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
     private lateinit var gainLabel: TextView
     private lateinit var statusTitle: TextView
     private lateinit var capability: TextView
-    private lateinit var mixRow: TextView
-    private lateinit var sessionRow: TextView
-    private lateinit var toneRow: TextView
+    private lateinit var stagesRow: TextView
     private lateinit var volumeLabel: TextView
     private lateinit var footnote: TextView
     private lateinit var retryButton: MaterialButton
@@ -52,9 +50,7 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
         gainLabel = findViewById(R.id.gainLabel)
         statusTitle = findViewById(R.id.statusTitle)
         capability = findViewById(R.id.capability)
-        mixRow = findViewById(R.id.mixRow)
-        sessionRow = findViewById(R.id.sessionRow)
-        toneRow = findViewById(R.id.toneRow)
+        stagesRow = findViewById(R.id.stagesRow)
         volumeLabel = findViewById(R.id.volumeLabel)
         footnote = findViewById(R.id.footnote)
         retryButton = findViewById(R.id.retryButton)
@@ -137,26 +133,23 @@ class MainActivity : AppCompatActivity(), BoostEngine.Listener {
             "This ROM does not list a Loudness Enhancer effect at all."
         }
 
-        val mix = state.reports[0]
-        mixRow.text = if (mix.state == BoostEngine.REFUSED && mix.detail.contains("Another app")) {
-            val candidates = BoostEngine.candidateHolders(this)
-            if (candidates.isEmpty()) {
-                describeRoute(mix) + "\nThis phone will not say which app it is."
-            } else {
-                describeRoute(mix) + "\nApps on this phone that take effects from other apps: " +
-                    candidates.joinToString(", ") + "."
+        val builder = StringBuilder()
+        for (report in state.reports) {
+            builder.append(describeRoute(report))
+            if (report.state == BoostEngine.REFUSED && report.detail.contains("Another app")) {
+                val candidates = BoostEngine.candidateHolders(this)
+                builder.append(
+                    if (candidates.isEmpty()) {
+                        "\nThis phone will not say which app it is."
+                    } else {
+                        "\nApps on this phone that take effects from other apps: " +
+                            candidates.joinToString(", ") + "."
+                    }
+                )
             }
-        } else {
-            describeRoute(mix)
+            builder.append("\n\n")
         }
-        sessionRow.text = describeRoute(state.reports[1])
-        toneRow.text = describeRoute(state.reports[2])
-
-        footnote.text = if (state.gainDb >= 8) {
-            "Above +8 dB a phone speaker can distort or the effect can clip. That is your call; drop it back if it does."
-        } else {
-            "No root, no internet permission, no ads, no analytics."
-        }
+        stagesRow.text = builder.toString().trim()
 
         refreshVolume()
         batteryButton.visibility = if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
