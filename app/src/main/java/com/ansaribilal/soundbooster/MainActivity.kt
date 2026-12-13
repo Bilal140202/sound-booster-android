@@ -1,0 +1,194 @@
+package com.ansaribilal.soundbooster
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
+
+class MainActivity : AppCompatActivity(), BoostEngine.Listener {
+
+    private lateinit var audioManager: AudioManager
+    private lateinit var gauge: BoostGauge
+    private lateinit var powerSwitch: MaterialSwitch
+    private lateinit var gainSlider: Slider
+    private lateinit var gainLabel: TextView
+    private lateinit var statusTitle: TextView
+    private lateinit var statusDetail: TextView
+    private lateinit var volumeLabel: TextView
+    private lateinit var batteryButton: MaterialButton
+    private lateinit var footnote: TextView
+
+    private var updating = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        BoostEngine.init(this)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+        gauge = findViewById(R.id.gauge)
+        powerSwitch = findViewById(R.id.powerSwitch)
+        gainSlider = findViewById(R.id.gainSlider)
+        gainLabel = findViewById(R.id.gainLabel)
+        statusTitle = findViewById(R.id.statusTitle)
+        statusDetail = findViewById(R.id.statusDetail)
+        volumeLabel = findViewById(R.id.volumeLabel)
+        batteryButton = findViewById(R.id.batteryButton)
+        footnote = findViewById(R.id.footnote)
+
+        powerSwitch.setOnCheckedChangeListener { _, checked ->
+            if (updating) return@setOnCheckedChangeListener
+            if (checked) {
+                BoostService.start(this)
+                BoostEngine.enable(this)
+            } else {
+                BoostEngine.disable(this)
+                BoostService.stop(this)
+            }
+            refresh()
+        }
+
+        gainSlider.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            BoostEngine.setGain(this, value.toInt())
+            refresh()
+        }
+
+        findViewById<MaterialButton>(R.id.volDown).setOnClickListener { changeVolume(-1) }
+        findViewById<MaterialButton>(R.id.volUp).setOnClickListener { changeVolume(1) }
+        findViewById<MaterialButton>(R.id.volMax).setOnClickListener { setVolumeMax() }
+
+        batteryButton.setOnClickListener { openBatterySettings() }
+
+        askForNotificationPermission()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        BoostEngine.addListener(this)
+        refresh()
+    }
+
+    override fun onStop() {
+        BoostEngine.removeListener(this)
+        super.onStop()
+    }
+
+    override fun onBoostStateChanged() {
+        refresh()
+    }
+
+    private fun refresh() {
+        val state = BoostEngine.currentState()
+
+        updating = true
+        powerSwitch.isChecked = state.enabled
+        updating = false
+
+        gainSlider.value = state.gainDb.toFloat().coerceIn(gainSlider.valueFrom, gainSlider.valueTo)
+        gauge.setGain(state.gainDb, state.maxGainDb, state.enabled)
+        gainLabel.text = if (state.enabled) "+" + state.gainDb + " dB" else "Off"
+
+        statusTitle.text = when (state.route) {
+            Route.OFF -> "Boost is off"
+            Route.OUTPUT_MIX -> "Boosting the whole phone"
+            Route.OUTPUT_MIX_EQUALISER -> "Boosting through the equaliser"
+            Route.PLAYER_SESSIONS -> "Boosting player sessions"
+            Route.REFUSED -> "This phone refused the boost"
+        }
+
+        val session = if (state.sessionCount > 0) " " + state.sessionCount + " player session boosted." else ""
+        statusDetail.text = state.detail + session
+
+        refreshVolume()
+
+        batteryButton.visibility = if (isIgnoringBatteryOptimizations()) View.GONE else View.VISIBLE
+
+        footnote.text = if (state.enabled && state.deviceAccepted) {
+            "Play something, then switch the boost off and on again to hear the difference. Above +8 dB a small speaker may distort; drop it back if it does."
+        } else {
+            "Android applies the boost through its own loudness effect on the output mix, with no root and no internet permission. Some phones and ROMs refuse that effect, and this screen always says which answer yours gave."
+        }
+    }
+
+    private fun changeVolume(delta: Int) {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        try {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (current + delta).coerceIn(0, max), 0)
+        } catch (t: Throwable) {
+            // Some phones block programmatic volume changes while a call is active.
+        }
+        refreshVolume()
+    }
+
+    private fun setVolumeMax() {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        try {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+        } catch (t: Throwable) {
+            // As above.
+        }
+        refreshVolume()
+    }
+
+    private fun refreshVolume() {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        volumeLabel.text = current.toString() + " of " + max
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        return try {
+            val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+            power.isIgnoringBatteryOptimizations(packageName)
+        } catch (t: Throwable) {
+            true
+        }
+    }
+
+    private fun openBatterySettings() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + packageName)
+                )
+            )
+        } catch (t: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (t2: Throwable) {
+                // Nothing else to offer on this phone.
+            }
+        }
+    }
+
+    private fun askForNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    companion object {
+        private const val REQUEST_NOTIFICATIONS = 7
+    }
+}
