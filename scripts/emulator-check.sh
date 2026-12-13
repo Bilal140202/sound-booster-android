@@ -33,6 +33,19 @@ else
 fi
 adb exec-out screencap -p > screenshot-2-on.png
 
+# What the platform actually wired: the effect chain per session, from the audio flinger.
+adb shell dumpsys media.audio_flinger > flinger-after-boost.txt 2>/dev/null || true
+echo "--- loudness effects in the flinger dump"
+grep -i -n "loudness" flinger-after-boost.txt | head -20 || echo "none listed"
+
+# Play audio from another app so its session exists, then look again.
+adb push test-tone.mp3 /sdcard/Download/test-tone.mp3 > /dev/null 2>&1 || true
+adb shell am start -a android.intent.action.VIEW -d file:///sdcard/Download/test-tone.mp3 -t audio/mpeg > /dev/null 2>&1 || echo "no media app on this image"
+sleep 6
+adb shell dumpsys media.audio_flinger > flinger-during-playback.txt 2>/dev/null || true
+echo "--- loudness effects while another app plays"
+grep -i -n "loudness" flinger-during-playback.txt | head -20 || echo "none listed"
+
 adb shell cmd statusbar expand-notifications || true
 sleep 3
 adb exec-out screencap -p > screenshot-3-notification.png
