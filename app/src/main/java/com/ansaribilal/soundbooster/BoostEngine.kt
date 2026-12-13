@@ -288,8 +288,28 @@ object BoostEngine {
     }
 
     private fun attachOutputMix() {
-        if (outputMix != null) {
-            mixReport = RouteReport("System output mix", ATTACHED, "Effect already attached at +" + gain() + " dB.")
+        val existing = outputMix
+        if (existing != null) {
+            // Re-check ownership rather than assuming: this path runs when the activity and the
+            // service both enable, and the ownership verdict is the whole point of the card.
+            val owned = try {
+                existing.hasControl()
+            } catch (t: Throwable) {
+                true
+            }
+            mixReport = if (owned) {
+                RouteReport(
+                    "System output mix",
+                    ATTACHED,
+                    "We hold the effect at +" + gain() + " dB, and it reports " + reportedGain(existing) + "."
+                )
+            } else {
+                RouteReport(
+                    "System output mix",
+                    REFUSED,
+                    "Another app already controls the boost on the output mix, so our gain is ignored. Turn that app off (force stop it) and press Retry."
+                )
+            }
             return
         }
         if (!loudnessEffectAvailable()) {
